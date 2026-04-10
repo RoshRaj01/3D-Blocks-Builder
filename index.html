@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gesture Blocks — Hand-Tracked 3D Builder</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#050508;display:flex;align-items:center;justify-content:center;min-height:100vh;font-family:'Courier New',monospace}
+#app{display:flex;flex-direction:column;width:100vw;height:100vh;background:#0a0a0f;color:#e0e0e0}
+#toolbar{display:flex;align-items:center;gap:12px;padding:8px 14px;background:#111118;border-bottom:1px solid #2a2a3a;font-size:12px;flex-shrink:0}
+.tb-title{font-weight:bold;color:#7f77dd;letter-spacing:0.08em;font-size:14px}
+.tb-stat{background:#1a1a28;border:1px solid #2a2a3a;border-radius:6px;padding:3px 10px;font-size:11px;color:#888}
+.tb-stat span{color:#e0e0e0;font-weight:bold}
+#gesture-badge{padding:4px 14px;border-radius:6px;font-size:12px;font-weight:bold;background:#1a1a28;border:1px solid #3c3489;color:#afa9ec;transition:background 0.15s,color 0.15s}
+#gesture-badge.pinch{background:#0f6e56;border-color:#1d9e75;color:#9fe1cb}
+#gesture-badge.fist{background:#993c1d;border-color:#d85a30;color:#f5c4b3}
+#main{display:flex;flex:1;overflow:hidden}
+#canvas-wrap{position:relative;width:240px;min-width:240px;background:#060609;border-right:1px solid #1e1e2e}
+#webcam{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.55;transform:scaleX(-1)}
+#landmark-canvas{position:absolute;inset:0;width:100%;height:100%;transform:scaleX(-1)}
+#cursor-dot{position:absolute;width:16px;height:16px;border-radius:50%;background:#7f77dd;border:2px solid #afa9ec;transform:translate(-50%,-50%);pointer-events:none;display:none;transition:background 0.1s}
+#cursor-dot.pinch{background:#1d9e75}
+#cursor-dot.fist{background:#d85a30}
+#cam-label{position:absolute;bottom:6px;left:0;right:0;text-align:center;font-size:10px;color:#444;pointer-events:none}
+#three-wrap{flex:1;position:relative}
+#three-canvas{width:100%;height:100%;display:block}
+#side-panel{width:150px;min-width:150px;background:#0d0d18;border-left:1px solid #1e1e2e;padding:10px;display:flex;flex-direction:column;gap:8px;font-size:11px;overflow-y:auto}
+.panel-section{background:#111120;border:1px solid #1e1e2e;border-radius:6px;padding:8px}
+.panel-label{color:#534ab7;font-size:10px;letter-spacing:0.1em;margin-bottom:6px;text-transform:uppercase}
+.color-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.color-btn{width:24px;height:24px;border-radius:4px;border:2px solid transparent;cursor:pointer;transition:transform 0.1s}
+.color-btn.active{border-color:#fff;transform:scale(1.2)}
+.action-btn{width:100%;padding:6px;border-radius:5px;border:1px solid #2a2a3a;background:#1a1a28;color:#aaa;font-size:11px;cursor:pointer;font-family:inherit;margin-bottom:4px}
+.action-btn:hover{background:#222234;color:#e0e0e0}
+#status-log{flex:1;overflow-y:auto;background:#060609;border:1px solid #1e1e2e;border-radius:6px;padding:6px;font-size:10px;color:#555;min-height:80px}
+.log-line{margin-bottom:2px}
+.log-line.info{color:#534ab7}
+.log-line.ok{color:#0f6e56}
+.log-line.warn{color:#854f0b}
+#help{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font-size:10px;color:#333;pointer-events:none;white-space:nowrap}
+#cam-toggle{cursor:pointer;user-select:none}
+#cam-toggle:hover span{color:#7f77dd}
+</style>
+</head>
+<body>
+
+<div id="app">
+  <div id="toolbar">
+    <span class="tb-title">⬛ GESTURE BLOCKS</span>
+    <div class="tb-stat">blocks: <span id="block-count">0</span></div>
+    <div class="tb-stat">height: <span id="z-level">0</span></div>
+    <div id="gesture-badge">NO HAND</div>
+    <div style="flex:1"></div>
+    <div class="tb-stat" id="cam-toggle">CAM: <span id="cam-status">OFF — click to start</span></div>
+  </div>
+  <div id="main">
+    <div id="canvas-wrap">
+      <video id="webcam" autoplay playsinline muted></video>
+      <canvas id="landmark-canvas"></canvas>
+      <div id="cursor-dot"></div>
+      <div id="cam-label">HAND VIEW</div>
+    </div>
+    <div id="three-wrap">
+      <canvas id="three-canvas"></canvas>
+      <div id="help">pinch = place block &nbsp;·&nbsp; fist = remove block &nbsp;·&nbsp; scroll = zoom &nbsp;·&nbsp; drag = orbit</div>
+    </div>
+    <div id="side-panel">
+      <div class="panel-section">
+        <div class="panel-label">Block Color</div>
+        <div class="color-grid" id="color-grid"></div>
+      </div>
+      <div class="panel-section">
+        <div class="panel-label">Actions</div>
+        <button class="action-btn" onclick="undoLast()">↩ Undo</button>
+        <button class="action-btn" onclick="clearWorld()">✕ Clear All</button>
+        <button class="action-btn" onclick="resetCamera()">⌂ Reset View</button>
+        <button class="action-btn" onclick="saveWorld()">💾 Save</button>
+        <button class="action-btn" onclick="loadWorld()">📂 Load</button>
+      </div>
+      <div class="panel-section">
+        <div class="panel-label">Gestures</div>
+        <div style="color:#666;font-size:10px;line-height:1.7">
+          🤏 <b style="color:#9fe1cb">Pinch</b> — place<br>
+          ✊ <b style="color:#f5c4b3">Fist</b> — remove<br>
+          👆 Index tip = cursor<br>
+          Ghost cube = preview
+        </div>
+      </div>
+      <div id="status-log"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Three.js r128 -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<!-- MediaPipe Hands -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.min.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1640029074/camera_utils.js" crossorigin="anonymous"></script>
+
+<script>
+// ── CONFIG ─────────────────────────────────────────────────────────────────
+const COLORS = [
+  '#7f77dd','#1d9e75','#d85a30','#d4537e',
+  '#378add','#639922','#ba7517','#e24b4a',
+  '#ffffff','#888780','#5dcaa5','#f0997b'
+];
+const BLOCK_SIZE = 1.1;
+const GRID = 16;
+const PINCH_THRESHOLD = 0.07;
+const ACTION_COOLDOWN_MS = 500;
+const SMOOTH_ALPHA = 0.3;
+
+// ── STATE ───────────────────────────────────────────────────────────────────
+let blockColor = COLORS[0];
+let blocks = {};          // key "gx,gy,gz" => color string
+let blockHistory = [];    // {action, key, color}
+let blockMeshes = {};     // key => THREE.Mesh
+let scene, camera, renderer;
+let orbitTarget = {x:0,y:0}, orbitRadius = 18, orbitPhi = 1.1, orbitTheta = 0.4;
+let mouseDown = false, lastMouse = {x:0,y:0};
+let lastGesture = null, actionCooldown = 0;
+let smoothX = 0.5, smoothY = 0.5;
+let handVisible = false;
+let cameraActive = false;
+let logLines = [];
+let highlightMesh = null;
+
+// ── LOGGING ─────────────────────────────────────────────────────────────────
+function log(msg, type='info'){
+  const ts = new Date().toLocaleTimeString('en',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  logLines.push({msg:`[${ts}] ${msg}`, type});
+  if(logLines.length > 40) logLines.shift();
+  const el = document.getElementById('status-log');
+  el.innerHTML = logLines.map(l=>`<div class="log-line ${l.type}">${l.msg}</div>`).join('');
+  el.scrollTop = el.scrollHeight;
+}
+
+// ── COLOR PALETTE ────────────────────────────────────────────────────────────
+const colorGrid = document.getElementById('color-grid');
+COLORS.forEach((c,i)=>{
+  const b = document.createElement('div');
+  b.className = 'color-btn' + (i===0?' active':'');
+  b.style.background = c;
+  b.title = c;
+  b.onclick = ()=>{
+    blockColor = c;
+    document.querySelectorAll('.color-btn').forEach(x=>x.classList.remove('active'));
+    b.classList.add('active');
+    log('color → '+c);
+  };
+  colorGrid.appendChild(b);
+});
+
+// ── THREE.JS SCENE ────────────────────────────────────────────────────────────
+function initThree(){
+  const wrap   = document.getElementById('three-wrap');
+  const canvas = document.getElementById('three-canvas');
+  renderer = new THREE.WebGLRenderer({canvas, antialias:true});
+  renderer.setClearColor(0x0a0a14);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+  scene = new THREE.Scene();
+
+  const W = wrap.clientWidth, H = wrap.clientHeight;
+  renderer.setSize(W, H);
+  camera = new THREE.PerspectiveCamera(50, W/H, 0.1, 200);
+  updateCamera();
+
+  // Lights
+  scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+  const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+  dir.position.set(10, 20, 10);
+  scene.add(dir);
+
+  // Grid floor
+  const grid = new THREE.GridHelper(GRID*BLOCK_SIZE, GRID, 0x222233, 0x181828);
+  grid.position.y = -0.56;
+  scene.add(grid);
+
+  // Resize
+  new ResizeObserver(()=>{
+    const W2=wrap.clientWidth, H2=wrap.clientHeight;
+    renderer.setSize(W2,H2);
+    camera.aspect = W2/H2;
+    camera.updateProjectionMatrix();
+  }).observe(wrap);
+
+  // Orbit controls (mouse)
+  canvas.addEventListener('mousedown', e=>{mouseDown=true; lastMouse={x:e.clientX,y:e.clientY};});
+  canvas.addEventListener('mouseup',   ()=>mouseDown=false);
+  canvas.addEventListener('mouseleave',()=>mouseDown=false);
+  canvas.addEventListener('mousemove', e=>{
+    if(!mouseDown) return;
+    const dx = e.clientX-lastMouse.x, dy = e.clientY-lastMouse.y;
+    orbitTheta -= dx*0.006;
+    orbitPhi = Math.max(0.15, Math.min(Math.PI-0.15, orbitPhi + dy*0.006));
+    lastMouse = {x:e.clientX, y:e.clientY};
+    updateCamera();
+  });
+  canvas.addEventListener('wheel', e=>{
+    orbitRadius = Math.max(3, Math.min(45, orbitRadius + e.deltaY*0.02));
+    updateCamera();
+    e.preventDefault();
+  },{passive:false});
+
+  animate();
+  log('3D scene ready', 'ok');
+}
+
+function updateCamera(){
+  camera.position.set(
+    orbitTarget.x + orbitRadius*Math.sin(orbitPhi)*Math.sin(orbitTheta),
+    orbitRadius*Math.cos(orbitPhi),
+    orbitTarget.y + orbitRadius*Math.sin(orbitPhi)*Math.cos(orbitTheta)
+  );
+  camera.lookAt(orbitTarget.x, 0, orbitTarget.y);
+}
+
+function resetCamera(){
+  orbitRadius=18; orbitPhi=1.1; orbitTheta=0.4; orbitTarget={x:0,y:0};
+  updateCamera();
+  log('camera reset');
+}
+
+function animate(){
+  requestAnimationFrame(animate);
+  renderer.render(scene, camera);
+}
+
+// ── BLOCK OPERATIONS ──────────────────────────────────────────────────────────
+function placeBlock(gx, gz){
+  // Find top of stack at (gx, gz)
+  let maxY = -1;
+  for(let h=0; h<32; h++){
+    if(blocks[`${gx},${h},${gz}`]) maxY = h;
+  }
+  const gy = maxY + 1;
+  const key = `${gx},${gy},${gz}`;
+  if(blocks[key]) return;
+
+  blocks[key] = blockColor;
+  blockHistory.push({action:'add', key, color:blockColor});
+  addBlockMesh(gx, gy, gz, blockColor);
+  document.getElementById('block-count').textContent = Object.keys(blocks).length;
+  document.getElementById('z-level').textContent = gy;
+  log(`+block (${gx},${gy},${gz})`, 'ok');
+}
+
+function addBlockMesh(gx, gy, gz, col){
+  const geo  = new THREE.BoxGeometry(BLOCK_SIZE*0.95, BLOCK_SIZE*0.95, BLOCK_SIZE*0.95);
+  const mat  = new THREE.MeshLambertMaterial({color: col});
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(
+    (gx - GRID/2)*BLOCK_SIZE,
+    gy*BLOCK_SIZE,
+    (gz - GRID/2)*BLOCK_SIZE
+  );
+  // Wireframe edges
+  const edges = new THREE.EdgesGeometry(geo);
+  const line  = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({color:0x000000, opacity:0.25, transparent:true}));
+  mesh.add(line);
+  scene.add(mesh);
+  blockMeshes[`${gx},${gy},${gz}`] = mesh;
+}
+
+function removeNearestBlock(nx, nz){
+  let best = null, bestDist = Infinity;
+  for(const key of Object.keys(blocks)){
+    const [gx,,gz] = key.split(',').map(Number);
+    const d = Math.abs(gx-nx) + Math.abs(gz-nz);
+    if(d < bestDist){ bestDist=d; best=key; }
+  }
+  if(!best || bestDist > 4) return;
+  blockHistory.push({action:'remove', key:best, color:blocks[best]});
+  delete blocks[best];
+  const mesh = blockMeshes[best];
+  if(mesh) scene.remove(mesh);
+  delete blockMeshes[best];
+  document.getElementById('block-count').textContent = Object.keys(blocks).length;
+  log(`-block ${best}`, 'warn');
+}
+
+function undoLast(){
+  const last = blockHistory.pop();
+  if(!last){ log('nothing to undo'); return; }
+  if(last.action === 'add'){
+    delete blocks[last.key];
+    const mesh = blockMeshes[last.key];
+    if(mesh) scene.remove(mesh);
+    delete blockMeshes[last.key];
+  } else {
+    const [gx,gy,gz] = last.key.split(',').map(Number);
+    blocks[last.key] = last.color;
+    addBlockMesh(gx, gy, gz, last.color);
+  }
+  document.getElementById('block-count').textContent = Object.keys(blocks).length;
+  log('undo');
+}
+
+function clearWorld(){
+  Object.values(blockMeshes).forEach(m => scene.remove(m));
+  blocks={}; blockMeshes={}; blockHistory=[];
+  document.getElementById('block-count').textContent = 0;
+  log('world cleared', 'warn');
+}
+
+function saveWorld(){
+  const data = JSON.stringify({blocks, version:1});
+  localStorage.setItem('gestureBlocks_world', data);
+  log('world saved ✓', 'ok');
+}
+
+function loadWorld(){
+  const raw = localStorage.getItem('gestureBlocks_world');
+  if(!raw){ log('no saved world found', 'warn'); return; }
+  try{
+    clearWorld();
+    const {blocks: saved} = JSON.parse(raw);
+    for(const [key, col] of Object.entries(saved)){
+      const [gx,gy,gz] = key.split(',').map(Number);
+      blocks[key] = col;
+      addBlockMesh(gx,gy,gz,col);
+    }
+    document.getElementById('block-count').textContent = Object.keys(blocks).length;
+    log('world loaded ✓', 'ok');
+  } catch(e){ log('load error: '+e.message, 'warn'); }
+}
+
+// ── GHOST / HIGHLIGHT ─────────────────────────────────────────────────────────
+function setHighlight(gx, gz){
+  if(highlightMesh) scene.remove(highlightMesh);
+  let maxY = -1;
+  for(let h=0; h<32; h++) if(blocks[`${gx},${h},${gz}`]) maxY=h;
+  const gy = maxY+1;
+  const geo = new THREE.BoxGeometry(BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE);
+  const mat = new THREE.MeshBasicMaterial({color:blockColor, opacity:0.3, transparent:true, depthWrite:false});
+  highlightMesh = new THREE.Mesh(geo, mat);
+  highlightMesh.position.set((gx-GRID/2)*BLOCK_SIZE, gy*BLOCK_SIZE, (gz-GRID/2)*BLOCK_SIZE);
+  scene.add(highlightMesh);
+}
+
+// ── COORDINATE MAPPING ────────────────────────────────────────────────────────
+function handToGrid(nx, ny){
+  const gx = Math.round(nx*(GRID-1));
+  const gz = Math.round(ny*(GRID-1));
+  return {
+    gx: Math.max(0, Math.min(GRID-1, gx)),
+    gz: Math.max(0, Math.min(GRID-1, gz))
+  };
+}
+
+// ── HAND TRACKING ─────────────────────────────────────────────────────────────
+function initHandTracking(){
+  const video      = document.getElementById('webcam');
+  const lc         = document.getElementById('landmark-canvas');
+  const badge      = document.getElementById('gesture-badge');
+  const cursorDot  = document.getElementById('cursor-dot');
+  const camStatus  = document.getElementById('cam-status');
+
+  function resizeLandmarkCanvas(){
+    lc.width  = document.getElementById('canvas-wrap').clientWidth;
+    lc.height = document.getElementById('canvas-wrap').clientHeight;
+  }
+  resizeLandmarkCanvas();
+  new ResizeObserver(resizeLandmarkCanvas).observe(document.getElementById('canvas-wrap'));
+
+  const ctx = lc.getContext('2d');
+
+  // MediaPipe hand bone connections (21 landmarks)
+  const CONNECTIONS = [
+    [0,1],[1,2],[2,3],[3,4],          // thumb
+    [0,5],[5,6],[6,7],[7,8],          // index
+    [9,10],[10,11],[11,12],           // middle
+    [13,14],[14,15],[15,16],          // ring
+    [0,17],[17,18],[18,19],[19,20],   // pinky
+    [5,9],[9,13],[13,17]              // palm
+  ];
+
+  const hands = new Hands({
+    locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${f}`
+  });
+  hands.setOptions({
+    maxNumHands: 1,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.7,
+    minTrackingConfidence: 0.5
+  });
+
+  hands.onResults(results => {
+    ctx.clearRect(0, 0, lc.width, lc.height);
+
+    if(!results.multiHandLandmarks || results.multiHandLandmarks.length === 0){
+      handVisible = false;
+      badge.textContent = 'NO HAND';
+      badge.className = '';
+      cursorDot.style.display = 'none';
+      return;
+    }
+
+    handVisible = true;
+    const lm = results.multiHandLandmarks[0];
+    const W = lc.width, H = lc.height;
+
+    // Draw skeleton
+    ctx.strokeStyle = 'rgba(127,119,221,0.65)';
+    ctx.lineWidth = 1.5;
+    CONNECTIONS.forEach(([a,b]) => {
+      ctx.beginPath();
+      ctx.moveTo(lm[a].x*W, lm[a].y*H);
+      ctx.lineTo(lm[b].x*W, lm[b].y*H);
+      ctx.stroke();
+    });
+
+    // Draw landmark dots
+    lm.forEach((p,i) => {
+      ctx.beginPath();
+      ctx.arc(p.x*W, p.y*H, i===0?5:i===4||i===8?4:3, 0, Math.PI*2);
+      ctx.fillStyle = i===8 ? '#1d9e75' : i===4 ? '#d85a30' : '#7f77dd';
+      ctx.fill();
+    });
+
+    // Smooth index fingertip position
+    smoothX = SMOOTH_ALPHA*lm[8].x + (1-SMOOTH_ALPHA)*smoothX;
+    smoothY = SMOOTH_ALPHA*lm[8].y + (1-SMOOTH_ALPHA)*smoothY;
+
+    // Update cursor dot
+    cursorDot.style.display = 'block';
+    cursorDot.style.left = (smoothX*W) + 'px';
+    cursorDot.style.top  = (smoothY*H) + 'px';
+
+    // ── GESTURE DETECTION ────────────────────────────────────────────────
+    // Pinch: thumb tip (4) ↔ index tip (8) distance
+    const pinchDist = Math.hypot(lm[4].x-lm[8].x, lm[4].y-lm[8].y);
+    const isPinch = pinchDist < PINCH_THRESHOLD;
+
+    // Fist: count curled fingers (tip y > mcp y in image coords)
+    let fingersCurled = 0;
+    [[8,6],[12,10],[16,14],[20,18]].forEach(([tip,mcp]) => {
+      if(lm[tip].y > lm[mcp].y) fingersCurled++;
+    });
+    const isFist = fingersCurled >= 3 && !isPinch;
+
+    let gesture = isPinch ? 'pinch' : isFist ? 'fist' : null;
+
+    badge.textContent = gesture ? gesture.toUpperCase() : 'OPEN';
+    badge.className   = gesture || '';
+    cursorDot.className = gesture || '';
+
+    // ── ACTION DISPATCH ───────────────────────────────────────────────────
+    const now = Date.now();
+    const {gx, gz} = handToGrid(smoothX, smoothY);
+
+    if(now - actionCooldown > ACTION_COOLDOWN_MS){
+      if(gesture === 'pinch' && lastGesture !== 'pinch'){
+        placeBlock(gx, gz);
+        actionCooldown = now;
+      } else if(gesture === 'fist' && lastGesture !== 'fist'){
+        removeNearestBlock(gx, gz);
+        actionCooldown = now;
+      }
+    }
+
+    // Always update ghost preview unless placing
+    if(gesture !== 'pinch') setHighlight(gx, gz);
+
+    lastGesture = gesture;
+  });
+
+  // Camera toggle
+  document.getElementById('cam-toggle').onclick = async () => {
+    if(cameraActive){
+      if(video.srcObject) video.srcObject.getTracks().forEach(t=>t.stop());
+      video.srcObject = null;
+      cameraActive = false;
+      camStatus.textContent = 'OFF — click to start';
+      badge.textContent = 'NO HAND'; badge.className = '';
+      cursorDot.style.display = 'none';
+      ctx.clearRect(0,0,lc.width,lc.height);
+      log('webcam stopped', 'warn');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video:{width:320, height:240, facingMode:'user'}
+      });
+      video.srcObject = stream;
+      await video.play();
+      cameraActive = true;
+      camStatus.textContent = 'ON';
+      log('webcam started', 'ok');
+
+      const cam = new Camera(video, {
+        onFrame: async () => { await hands.send({image: video}); },
+        width: 320, height: 240
+      });
+      cam.start();
+    } catch(e){
+      log('camera error: '+e.message, 'warn');
+      alert('Camera access denied or unavailable.\n\n'+e.message);
+    }
+  };
+
+  log('click the CAM button to begin', 'info');
+}
+
+// ── INIT ──────────────────────────────────────────────────────────────────────
+initThree();
+initHandTracking();
+log('gesture blocks v1.0 ready', 'ok');
+</script>
+</body>
+</html>
